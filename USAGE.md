@@ -438,6 +438,7 @@ Linux 上缺字体也容易被拦：`mcp.mjs install`（root）/ 工位 `install
 | `BROWSER_PROXY` | 默认工作区的代理(`http://` / `https://` / `socks5://`;socks5 不能带账号密码)。运维配置,始终以它为准;格式不对默认工作区拒绝启动。浏览器子进程和工位其它服务都拿不到这个变量 |
 | `BROWSER_PROXY_ALLOW` | AI 经 `space_new` 能挂的代理主机白名单(`host` 或 `host:port`,逗号分隔);本机 / 局域网地址不用列。不在名单里的公网代理一律拒绝 |
 | `IDLE_CLOSE_MIN` 等 | 空闲回收，0 = 永不回收（长流程建议 0） |
+| `BROWSER_MAX_AGE_HOURS` / `BROWSER_MAX_RSS_MB` / `BROWSER_RECYCLE_QUIET_SEC` | 老化回收：无头浏览器连续运行满 12 小时、或进程树常驻内存超过 4096 MB（每 5 分钟量一次），并且最后一次调用结束后已经安静 180 秒，就原地重启一次释放内存。会话 cookie 和各会话的标签页网址会带过去，页面里没提交的输入会丢。有窗口的浏览器不动。前两项设 0 = 不按这项回收 |
 | `DEVTOOLS_PORT` | 浏览器远程调试端口（多工位同机时**别开**：回环端口无鉴权，邻居能接管；真要开按工位分配，别撞） |
 | `BAOLEI_MCP_URL` + `BAOLEI_MCP_TOKEN` | fill_secret 用的堡垒机地址和密钥（不设则按 ~/.claude.json、~/.codex/config.toml 找本机的） |
 | `UPLOAD_ALLOW_DIRS` / `OUTPUT_ALLOW_DIRS` / `STRICT_PATHS=1` | 上传 / 导出允许的额外目录；严格路径 |

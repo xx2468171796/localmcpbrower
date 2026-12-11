@@ -10,28 +10,10 @@ import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import { listProcesses } from './proc-tree.js';
 
 const run = promisify(execFile);
 const IS_WIN = process.platform === 'win32';
-
-interface Proc { pid: number; ppid: number; name: string; cmd: string }
-
-async function listProcesses(): Promise<Proc[]> {
-  if (IS_WIN) {
-    const ps =
-      'Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name,CommandLine | ConvertTo-Json -Compress';
-    const { stdout } = await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], {
-      windowsHide: true, timeout: 30_000, maxBuffer: 64 * 1024 * 1024,
-    });
-    const rows = JSON.parse(stdout) as Array<{ ProcessId: number; ParentProcessId: number; Name: string; CommandLine: string | null }>;
-    return rows.map((r) => ({ pid: r.ProcessId, ppid: r.ParentProcessId, name: r.Name ?? '', cmd: r.CommandLine ?? '' }));
-  }
-  const { stdout } = await run('ps', ['-eo', 'pid=,ppid=,comm=,args='], { timeout: 15_000, maxBuffer: 64 * 1024 * 1024 });
-  return stdout.split('\n').flatMap((line) => {
-    const m = /^\s*(\d+)\s+(\d+)\s+(\S+)\s+(.*)$/.exec(line);
-    return m ? [{ pid: Number(m[1]), ppid: Number(m[2]), name: m[3]!, cmd: m[4]! }] : [];
-  });
-}
 
 /** 命令行里的 --user-data-dir,规范化成可比较的形式 */
 function userDataDirOf(cmd: string): string | null {
@@ -50,7 +32,7 @@ const norm = (p: string) => {
 export async function killOrphanBrowsers(userDataDir: string): Promise<number[]> {
   const base = norm(userDataDir);
   const spaces = norm(`${userDataDir}-spaces`) + path.sep;
-  const procs = await listProcesses();
+  const procs = await listProcesses({ withCmd: true });
   const byPid = new Map(procs.map((p) => [p.pid, p]));
   const ours = (dir: string | null) => dir !== null && (dir === base || (dir + path.sep).startsWith(IS_WIN ? spaces.toLowerCase() : spaces));
   const orphans = procs.filter((p) => {

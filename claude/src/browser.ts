@@ -39,10 +39,12 @@ import { killProcessTreeSync } from './portkill.js';
 import { deskConfig } from './desk/config.js';
 import { maximizeAllWindows } from './desk/window-fit.js';
 import { extensionLaunchPatch } from './control/extension-launch.js';
-import { linuxTreeRss } from './proc-tree.js';
+import { treesMemory } from './proc-tree.js';
 import { deskGate, deskRing } from './desk/runtime.js';
 import { READ_UA_DEFAULTS_SRC, bundledChromiumVersion, cachedUaDefaults, headfulMetadata, majorOf, platformUserAgent, saveUaDefaults, uaVersionToken, type UaDefaults, type UaMetadata } from './user-agent.js';
-import { RecycledSessions, idleLimitMinutes, maxOpenSpaces, needsSentinel } from './space-policy.js';
+import {
+  RSS_CHECK_INTERVAL_MS, RecycledSessions, idleLimitMinutes, maxOpenSpaces, needsSentinel, recycleLimits, recycleReason,
+} from './space-policy.js';
 import { FingerprintCore, toCoreProxy } from './fingerprint-core.js';
 
 const IS_LINUX = process.platform === 'linux';
@@ -181,6 +183,10 @@ interface Space {
   lastUsed: number;
   /** 正在执行的工具调用数;>0 时绝不回收(等人工登录这类长调用可能跑几十分钟) */
   inflight: number;
+  /** 这次浏览器起来的时间(老化回收按它算);没开着为 0 */
+  launchedAt: number;
+  /** 上次量进程树内存的时间(老化回收控制量的频率) */
+  rssCheckedAt: number;
   /**
    * 这个工作区的浏览器**现在**是不是有窗口的。
    * 以前有头 / 无头是整个服务进程一个开关(HEADLESS),桌面机只好跑两个服务、注册两个 MCP,
@@ -278,6 +284,8 @@ class BrowserManager {
       launching: null,
       lastUsed: Date.now(),
       inflight: 0,
+      launchedAt: 0,
+      rssCheckedAt: 0,
       headed: !this.config.headless,
       baseHeaded: !this.config.headless,
       uaOverride: null,
@@ -388,13 +396,45 @@ class BrowserManager {
     return closed;
   }
 
+  private static readonly RECYCLE = recycleLimits(process.env);
+
+  /**
+   * 老化回收(space-policy.ts recycleReason):跑满时长或内存超限、安静了一会儿的无头浏览器原地重启,
+   * cookie 和标签页带过去。和空闲回收一起由定时器每分钟调;返回重启了哪些工作区。
+   */
+  public async recycleWorn(now = Date.now()): Promise<string[]> {
+    const done: string[] = [];
+    for (const sp of [...this.spaces.values()]) {
+      if (!sp.context || sp.launching || sp.inflight > 0 || sp.headed) continue;
+      const base = { ageMs: now - sp.launchedAt, quietMs: now - sp.lastUsed, headed: sp.headed };
+      let reason = recycleReason({ ...base, rssBytes: null }, BrowserManager.RECYCLE);
+      if (!reason && sp.chromiumPid && Number.isFinite(BrowserManager.RECYCLE.maxRssBytes)
+        && base.quietMs >= BrowserManager.RECYCLE.quietMs && now - sp.rssCheckedAt >= RSS_CHECK_INTERVAL_MS) {
+        sp.rssCheckedAt = now;
+        const tree = (await treesMemory([sp.chromiumPid])).get(sp.chromiumPid) ?? null;
+        reason = recycleReason({ ...base, rssBytes: tree?.rss ?? null }, BrowserManager.RECYCLE);
+      }
+      // 量内存是异步的,这期间可能来了新调用:再确认一次还安静
+      if (!reason || !sp.context || sp.launching || sp.inflight > 0) continue;
+      try {
+        await this.restartInPlace(sp, sp.headed, '定期重启浏览器', `${reason},原地重启释放内存`);
+        done.push(sp.name);
+      } catch (e) {
+        console.error(`[BrowserManager] space '${sp.name}' 定期重启失败:${e instanceof Error ? e.message : String(e)}`);
+      }
+    }
+    return done;
+  }
+
   private reaper: NodeJS.Timeout | null = null;
   /** 本服务的临时目录(killOrphans 里设好);没设好就不清,绝不去清系统临时目录 */
   private tmpDir: string | null = null;
   /** 服务启动时调用:每分钟回收空闲浏览器;启动时和之后每天清一次磁盘 */
   public startReaper(): void {
     if (this.reaper) return;
-    this.reaper = setInterval(() => { void this.reapIdle().catch(() => { /* 下一轮再试 */ }); }, 60_000);
+    this.reaper = setInterval(() => {
+      void this.reapIdle().then(() => this.recycleWorn()).catch(() => { /* 下一轮再试 */ });
+    }, 60_000);
     this.reaper.unref();
     const clean = () => {
       try {
@@ -717,6 +757,8 @@ class BrowserManager {
     }
     if (closedEarly()) throw new Error(`space '${sp.name}' 浏览器在查代理出口期间退出了`);
     sp.context = context;
+    sp.launchedAt = Date.now();
+    sp.rssCheckedAt = sp.launchedAt;
     // 托管工位有头:profile 里记着上次的窗口位置时 --start-maximized 也可能不生效,启动后再经 CDP 设一次最大化(不等它)
     if (deskConfig.managed && !headless) void maximizeAllWindows([context]).catch(() => { /* 尽力而为 */ });
     return context;
@@ -790,6 +832,8 @@ class BrowserManager {
     const closedEarly = await this.adoptContext(sp, context, false, null, false);
     if (closedEarly()) throw new Error(`space '${sp.name}' 的指纹环境启动后立刻退出了`);
     sp.context = context;
+    sp.launchedAt = Date.now();
+    sp.rssCheckedAt = sp.launchedAt;
     return context;
   }
 
@@ -1535,10 +1579,12 @@ class BrowserManager {
     return page.screenshot({ type: 'png', timeout: 10_000 });
   }
 
-  /** 资源指标:各工作区 Chromium 进程树内存(Linux 读 /proc;其它系统暂报 null)+ 本进程内存 */
+  /** 资源指标:各工作区 Chromium 进程树常驻内存(列不出进程时报 null)+ 本进程内存 */
   public async metrics(): Promise<{ node: NodeJS.MemoryUsage; spaces: Array<{ name: string; alive: boolean; chromiumPid: number | null; rssBytes: number | null; processes: number | null }> }> {
-    const spaces = [...this.spaces.values()].map((sp) => {
-      const tree = sp.chromiumPid && IS_LINUX ? linuxTreeRss(sp.chromiumPid) : null;
+    const all = [...this.spaces.values()];
+    const trees = await treesMemory(all.flatMap((sp) => (sp.chromiumPid ? [sp.chromiumPid] : [])));
+    const spaces = all.map((sp) => {
+      const tree = sp.chromiumPid ? trees.get(sp.chromiumPid) : null;
       return { name: sp.name, alive: sp.context !== null, chromiumPid: sp.chromiumPid, rssBytes: tree?.rss ?? null, processes: tree?.count ?? null };
     });
     return { node: process.memoryUsage(), spaces };

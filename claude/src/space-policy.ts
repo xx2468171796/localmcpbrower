@@ -25,6 +25,44 @@ export function maxOpenSpaces(raw: string | undefined, def = 4): number {
   return Math.max(1, Math.floor(n));
 }
 
+/**
+ * 浏览器老化回收(参考 Obscura 的 worker 按年龄 / 内存回收):一直有人在用的浏览器永远等不到空闲回收,
+ * 跑上一整天内存只涨不跌。跑满时长或进程树内存超限、且安静了一会儿(没有在途调用),就原地重启,
+ * 会话 cookie 和各会话标签页带过去(BrowserManager.restartInPlace,与换形态同一条路)。
+ *   BROWSER_MAX_AGE_HOURS   默认 12;0 = 不按时长
+ *   BROWSER_MAX_RSS_MB      默认 4096;0 = 不按内存
+ *   BROWSER_RECYCLE_QUIET_SEC 默认 180:最后一次调用结束后至少这么久才动(AI 两步之间思考的空档不打断)
+ */
+export interface RecycleLimits { maxAgeMs: number; maxRssBytes: number; quietMs: number }
+
+export function recycleLimits(env: Record<string, string | undefined>): RecycleLimits {
+  const hours = idleLimitMinutes(env['BROWSER_MAX_AGE_HOURS'], 12);
+  const mb = idleLimitMinutes(env['BROWSER_MAX_RSS_MB'], 4096);
+  const quiet = Number((env['BROWSER_RECYCLE_QUIET_SEC'] ?? '').trim() || 180);
+  return {
+    maxAgeMs: hours * 3_600_000,
+    maxRssBytes: mb * 1024 * 1024,
+    quietMs: Number.isFinite(quiet) && quiet >= 0 ? quiet * 1000 : 180_000,
+  };
+}
+
+/** 进程树内存多久量一次:Windows 上要起一次 PowerShell,不必每分钟都量 */
+export const RSS_CHECK_INTERVAL_MS = 5 * 60_000;
+
+/**
+ * 该不该现在原地重启,该的话给出原因(日志用)。
+ * 有窗口的一律不动:人可能正在里面操作,而人的操作不算在途调用。rssBytes 为 null = 这轮没量 / 量不出来。
+ */
+export function recycleReason(s: { ageMs: number; quietMs: number; headed: boolean; rssBytes: number | null }, limits: RecycleLimits): string | null {
+  if (s.headed || s.quietMs < limits.quietMs) return null;
+  if (s.ageMs >= limits.maxAgeMs) {
+    const h = s.ageMs / 3_600_000;
+    return `已连续运行 ${h >= 1 ? `${Math.round(h)} 小时` : `${Math.round(s.ageMs / 60_000)} 分钟`}`;
+  }
+  if (s.rssBytes !== null && s.rssBytes >= limits.maxRssBytes) return `内存占用 ${Math.round(s.rssBytes / 1024 / 1024)} MB`;
+  return null;
+}
+
 /** 只要求 isClosed(),方便单测用假对象 */
 export interface ClosablePage { isClosed(): boolean }
 

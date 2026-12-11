@@ -1,7 +1,8 @@
 // BrowserManager 的纯判断(src/space-policy.ts)与 UA 计算(src/user-agent.ts)的单测,跑 dist
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { RecycledSessions, idleLimitMinutes, maxOpenSpaces, needsSentinel } from '../../dist/space-policy.js';
+import { RecycledSessions, idleLimitMinutes, maxOpenSpaces, needsSentinel, recycleLimits, recycleReason } from '../../dist/space-policy.js';
+import { parsePs, treeStats } from '../../dist/proc-tree.js';
 import { bundledChromiumVersion, greaseBrand, headfulMetadata, majorOf, platformUserAgent, uaVersionToken } from '../../dist/user-agent.js';
 
 test('idleLimitMinutes: unset = default, 0 / negative = never, junk = default', () => {
@@ -89,4 +90,34 @@ test('headfulMetadata: no defaults falls back to computed GREASE', () => {
 test('bundledChromiumVersion: read from the installed patchright', () => {
   const v = bundledChromiumVersion();
   assert.ok(v === null || /^\d+\.\d+/.test(v), String(v));
+});
+
+test('recycleLimits: defaults, 0 = off, junk quiet = default', () => {
+  const d = recycleLimits({});
+  assert.deepEqual(d, { maxAgeMs: 12 * 3_600_000, maxRssBytes: 4096 * 1024 * 1024, quietMs: 180_000 });
+  const off = recycleLimits({ BROWSER_MAX_AGE_HOURS: '0', BROWSER_MAX_RSS_MB: '0', BROWSER_RECYCLE_QUIET_SEC: '0' });
+  assert.equal(off.maxAgeMs, Infinity);
+  assert.equal(off.maxRssBytes, Infinity);
+  assert.equal(off.quietMs, 0);
+  assert.equal(recycleLimits({ BROWSER_RECYCLE_QUIET_SEC: 'soon' }).quietMs, 180_000);
+});
+
+test('recycleReason: only quiet headless browsers that are old or too big', () => {
+  const L = { maxAgeMs: 10_000, maxRssBytes: 1000, quietMs: 100 };
+  const ok = { ageMs: 0, quietMs: 500, headed: false, rssBytes: null };
+  assert.equal(recycleReason(ok, L), null);
+  assert.match(recycleReason({ ...ok, ageMs: 10_000 }, L), /连续运行/);
+  assert.match(recycleReason({ ...ok, rssBytes: 1000 }, L), /内存占用/);
+  assert.equal(recycleReason({ ...ok, ageMs: 10_000, quietMs: 50 }, L), null, 'not quiet long enough');
+  assert.equal(recycleReason({ ...ok, ageMs: 10_000, headed: true }, L), null, 'a human may be using the window');
+  assert.equal(recycleReason({ ...ok, rssBytes: 999 }, L), null);
+});
+
+test('proc-tree: ps parsing and whole-tree memory', () => {
+  const procs = parsePs(' 10 1 1000 chrome --user-data-dir=/x\n 11 10 500 chrome --type=renderer\n 12 11 250 chrome --type=gpu\n 13 1 999 node server.js\nbad line\n', true);
+  assert.equal(procs.length, 4);
+  assert.equal(procs[0].cmd, '--user-data-dir=/x');
+  assert.deepEqual(treeStats(procs, 10), { rss: 1750 * 1024, count: 3 });
+  assert.equal(treeStats(procs, 99), null);
+  assert.deepEqual(parsePs('  7  1  42\n', false).map((p) => [p.pid, p.ppid, p.memBytes]), [[7, 1, 42 * 1024]]);
 });

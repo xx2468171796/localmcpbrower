@@ -42,7 +42,8 @@
 | 模块（文件） | 职责 | 不负责 |
 |---|---|---|
 | `server.ts` | 两条腿（HTTP / pipe）、会话、注册工具、统一包装 `humanizeOutput` | 业务判断；新能力只在包装处挂钩 |
-| `browser.ts` `BrowserManager` | 工作区与 Chromium 生命周期、会话标签页、空闲回收、有头/无头切换 | 事件、暂停、权限判断 |
+| `browser.ts` `BrowserManager` | 工作区与 Chromium 生命周期、会话标签页、空闲回收、老化回收（`recycleWorn`：无头浏览器跑满时长或内存超限且安静了一阵，走 `restartInPlace` 原地重启，判断在 `space-policy.ts recycleReason`）、有头/无头切换 | 事件、暂停、权限判断 |
+| `proc-tree.ts` | 列进程（Windows CIM / 其它 `ps`）、进程树常驻内存；孤儿清理、`/admin/metrics`、老化回收共用 | 决定杀谁 / 重启谁 |
 | `tools.ts` | 47 个工具的实现 | 横切逻辑（超时、暂停、记录） |
 | **新** `desk/events.ts` `EventRing` | 有界环形缓冲存工具调用事件；订阅者（SSE）推送；按 `since` 补发 | 落盘（不落盘，管理服务自己存） |
 | **新** `desk/gate.ts` `DeskGate` | 工位状态机（运行 / 暂停）、网站白名单判定；暴露 `admit(tool)` | 弹窗、显示切换 |

@@ -24,4 +24,4 @@
 | Tool usage | `USAGE.md` |
 | Protocol / pipe design, pitfalls | `MCP-V2-PLAN.md` |
 | Manual install (dev machines, no bastion) | `UPDATE-PROMPT.md` |
-| Self-checks | `npm run test:unit`, `npm run test:smoke`, `pnpm eval`, `node claude/test/release-package-e2e.mjs` |
+| Self-checks | `npm run test:unit`, `npm run test:smoke`, `pnpm eval`, `node claude/test/release-package-e2e.mjs`, `node claude/test/browser-recycle.mjs` |
