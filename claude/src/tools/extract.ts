@@ -171,16 +171,21 @@ export async function extractArticle(input: unknown): Promise<ToolResult<Article
       // commit 阶段 DOM 还没解析完,直接 content() 会拿到半成品页面
       await settle(page, 15000);
     }
-    const inPage = await retryOnNavigation(() => withTimeout(defuddleInPage(page), 20_000, '页内正文提取'), () => settle(page))
-      .catch(() => null);
-    if (inPage?.content && inPage.wordCount > 0) return { success: true, data: articleOf(inPage) };
-    const html = await withTimeout(page.content(), 15_000, '读取页面 HTML');
-    const article = await articleFromHtml(html, page.url());
+    const article = await articleOfPage(page);
     if (!article) return fail('ELEMENT_NOT_FOUND', '该页面不是文章,或无法提取主正文(defuddle 与 Readability 均返回空)');
     return { success: true, data: article };
   } catch (error) {
     return failFrom(error);
   }
+}
+
+/** 当前页的主正文(extract_article 与 batch_fetch dump=markdown 共用):先页内 defuddle,不行再整页 HTML 走 Node 端 */
+export async function articleOfPage(page: Page): Promise<Article | null> {
+  const inPage = await retryOnNavigation(() => withTimeout(defuddleInPage(page), 20_000, '页内正文提取'), () => settle(page))
+    .catch(() => null);
+  if (inPage?.content && inPage.wordCount > 0) return articleOf(inPage);
+  const html = await withTimeout(page.content(), 15_000, '读取页面 HTML');
+  return articleFromHtml(html, page.url());
 }
 
 /** route 动作的 Promise 不能悬空:页面关了它们会失败,成了无主的 rejection */

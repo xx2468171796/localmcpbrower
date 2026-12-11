@@ -7,41 +7,76 @@ import type { Page } from 'patchright';
 import { getBrowserManager } from '../browser.js';
 import { failFrom, ToolError } from '../errors.js';
 import { currentSignal, reportProgress, throwIfCancelled } from '../context.js';
-import { BatchFetchSchema, CrawlPagesSchema, DiscoverUrlsSchema } from '../schemas.js';
+import { BatchFetchSchema, CrawlPagesSchema, DiscoverUrlsSchema, type BatchFetchInput } from '../schemas.js';
 import type { ToolResult } from '../types.js';
 import { parseInput, settle, sig } from './common.js';
-import { evalStable, itemsScript } from './extract.js';
+import { articleOfPage, blockHandler, evalStable, itemsScript } from './extract.js';
 import { parseSitemapLocs } from './pure.js';
 import { longTaskBudgetMs, sleep, withTimeout } from './timing.js';
 import { deskGate } from '../desk/runtime.js';
 
-type FetchResult = { url: string; title?: string; content?: string; status?: number; success: boolean; error?: string };
+type Link = { text: string; href: string };
+type FetchResult = {
+  url: string; title?: string; content?: string; status?: number; success: boolean; error?: string;
+  body?: string; links?: Link[]; truncated?: boolean;
+};
+type FetchOpts = Pick<BatchFetchInput, 'waitFor' | 'extractSelector' | 'dump' | 'maxChars'>;
 
-async function fetchOne(page: Page, url: string, waitFor?: string, extractSelector?: string): Promise<FetchResult> {
+const LINKS_CAP = 200;
+const TEXT_JS = `(document.body ? document.body.innerText : '') || ''`;
+const LINKS_JS = `(function() {
+  var seen = {}, out = [];
+  Array.from(document.querySelectorAll('a[href]')).forEach(function(a) {
+    var href = a.href;
+    if (!/^https?:/i.test(href) || seen[href] || out.length >= ${LINKS_CAP}) return;
+    seen[href] = 1;
+    out.push({ text: (a.textContent || '').replace(/\\s+/g, ' ').trim().slice(0, 200), href: href });
+  });
+  return out;
+})()`;
+
+/** dump 选项要的整页内容(参考 Obscura fetch --dump text / markdown / links) */
+async function dumpOf(page: Page, dump: FetchOpts['dump'], maxChars: number): Promise<Pick<FetchResult, 'body' | 'links' | 'truncated'>> {
+  if (dump === 'none') return {};
+  if (dump === 'links') return { links: await evalStable<Link[]>(page, LINKS_JS).catch(() => []) };
+  const md = dump === 'markdown' ? (await articleOfPage(page).catch(() => null))?.markdown : undefined;
+  const full = (md || await evalStable<string>(page, TEXT_JS).catch(() => '')).trim();
+  return full.length > maxChars ? { body: full.slice(0, maxChars), truncated: true } : { body: full };
+}
+
+async function fetchOne(page: Page, url: string, o: FetchOpts): Promise<FetchResult> {
   try {
     const resp = await page.goto(url, { ...sig(), waitUntil: 'domcontentloaded', timeout: 15000 });
-    if (waitFor) await page.waitForSelector(waitFor, { timeout: 8000, state: 'visible', ...sig() }).catch(() => { /* 等不到也照样取 */ });
+    if (o.waitFor) await page.waitForSelector(o.waitFor, { timeout: 8000, state: 'visible', ...sig() }).catch(() => { /* 等不到也照样取 */ });
     const title = await withTimeout(page.title(), 5000, '读标题').catch(() => '');
     let content: string | undefined;
-    if (extractSelector) {
+    if (o.extractSelector) {
       content = await evalStable<string>(page, `(function() {
-        var el = document.querySelector(${JSON.stringify(extractSelector)});
+        var el = document.querySelector(${JSON.stringify(o.extractSelector)});
         return el ? (el.textContent || '').trim() : '';
       })()`).catch(() => undefined);
     }
-    return { url, title, content, success: true, ...(resp ? { status: resp.status() } : {}) };
+    const dumped = await dumpOf(page, o.dump, o.maxChars);
+    return { url, title, content, success: true, ...(resp ? { status: resp.status() } : {}), ...dumped };
   } catch (err) {
     if (err instanceof ToolError && err.code === 'CANCELLED') throw err;
     return { url, success: false, error: err instanceof Error ? err.message : String(err) };
   }
 }
 
+/** 轻量模式:屏蔽图片 / 媒体 / 字体 / 广告追踪(与 set_block_rules 同一个 handler),只挂在这次抓取的标签页上 */
+const LITE_RULES = { blockImages: true, blockMedia: true, blockFonts: true, blockAds: true, customPatterns: [] } as const;
+
 /** 批量抓取多个 URL */
 export async function batchFetch(input: unknown): Promise<ToolResult<{ results: FetchResult[]; incomplete?: boolean; skipped?: number }>> {
   try {
-    const { urls, waitFor, extractSelector, delay, concurrency } = parseInput(BatchFetchSchema, input);
+    const { urls, waitFor, extractSelector, delay, concurrency, dump, maxChars, lite } = parseInput(BatchFetchSchema, input);
+    const opts: FetchOpts = { waitFor, extractSelector, dump, maxChars };
     const bm = getBrowserManager();
     const main = await bm.getPage();
+    // 后挂的 route 先匹配:轻量规则放行时 fallback 回本会话的 set_block_rules 和文档闸门
+    const liteRoute = lite ? blockHandler(LITE_RULES) : null;
+    const withLite = async (p: Page): Promise<Page> => { if (liteRoute) await p.route('**/*', liteRoute); return p; };
     const deadline = Date.now() + longTaskBudgetMs();
     // 工作池:每个标签页轮流领下一个 URL;结果按原顺序放回。concurrency=1 时就是逐个抓
     const results: Array<FetchResult | undefined> = new Array(urls.length);
@@ -55,17 +90,19 @@ export async function batchFetch(input: unknown): Promise<ToolResult<{ results: 
         const i = next++;
         const url = urls[i];
         if (url === undefined) return;
-        results[i] = await fetchOne(page, url, waitFor, extractSelector);
+        results[i] = await fetchOne(page, url, opts);
         reportProgress(++done, urls.length, `已抓 ${done}/${urls.length}: ${url}`);
         if (delay > 0 && next < urls.length) await sleep(delay, currentSignal());
       }
     };
     const extra: Page[] = [];
     try {
-      for (let w = 1; w < Math.min(concurrency, urls.length); w++) extra.push(await bm.openWorkerTab());
+      await withLite(main);
+      for (let w = 1; w < Math.min(concurrency, urls.length); w++) extra.push(await withLite(await bm.openWorkerTab()));
       await Promise.all([main, ...extra].map(work));
     } finally {
       await Promise.all(extra.map((p) => p.close().catch(() => { /* 可能已被关 */ })));
+      if (liteRoute) await main.unroute('**/*', liteRoute).catch(() => { /* 页面已关 */ });
     }
     const skipped = results.filter((r) => r === undefined).length;
     const filled = results.map((r, i) => r ?? { url: urls[i] ?? '', success: false, error: '时间预算用完,未抓取' });

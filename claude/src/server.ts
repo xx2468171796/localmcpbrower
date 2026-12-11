@@ -755,7 +755,7 @@ function createMcpServer(sessionId: string = STDIO_SESSION_ID): McpServer {
 
   server.registerTool('batch_fetch', {
     title: '批量抓取 URL',
-    description: '批量抓取多个不同 URL（最多 50 个；接近调用期限时提前收尾，返回已抓到的部分并标 incomplete），支持内容提取和请求间隔。胜过循环 navigate + get_page_content。URL 分属不同站点时设 concurrency 3–5 并发抓，快几倍；同一站点保持 1–2，delay 500-1000ms 防封号。',
+    description: '批量抓取多个不同 URL（最多 50 个；接近调用期限时提前收尾，返回已抓到的部分并标 incomplete），支持内容提取和请求间隔。dump 可一次取回每页的可见文字 / Markdown 正文 / 链接（按 maxChars 截断）；只要文字时开 lite 屏蔽图片字体和广告追踪，快几倍。胜过循环 navigate + get_page_content。URL 分属不同站点时设 concurrency 3–5 并发抓，快几倍；同一站点保持 1–2，delay 500-1000ms 防封号。',
     inputSchema: BatchFetchSchema,
     outputSchema: ResultEnvelope,
     annotations: { title: '批量抓取 URL', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true } satisfies ToolAnnotations,

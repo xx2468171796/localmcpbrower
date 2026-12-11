@@ -280,6 +280,9 @@ space_new({ name: "shop2", fingerprint: true, proxy: "socks5://192.168.1.5:1080"
 1. navigate 到列表页
 2. extract_links({ filter: "/detail/" })    # 提取所有详情页链接
 3. batch_fetch({ urls: [...], extractSelector: ".content", delay: 500 })
+   # 要整页内容就加 dump：text（可见文字）/ markdown（主正文）/ links（链接，最多 200 条）
+   # 例：batch_fetch({ urls: [...], dump: "markdown", maxChars: 3000, lite: true })
+   # lite = 这次抓取屏蔽图片、媒体、字体和广告追踪，只为拿文字时快几倍，抓完自动撤掉
 ```
 
 ### 防封号建议
@@ -414,7 +417,7 @@ Linux 上缺字体也容易被拦：`mcp.mjs install`（root）/ 工位 `install
 | `extract_links` | selector?, filter?, limit? | 提取链接 |
 | `extract_data` | itemSelector, fields[], limit? | 批量提取结构化数据 |
 | `wait_and_extract` | waitSelector, extractSelector, attribute?, timeout? | 等待后提取 |
-| `batch_fetch` | urls[], waitFor?, extractSelector?, delay? | 批量抓取URL |
+| `batch_fetch` | urls[], waitFor?, extractSelector?, delay?, concurrency?, dump?, maxChars?, lite? | 批量抓取URL；dump = text / markdown / links 顺带取整页内容（结果里的 body / links，超 maxChars 标 truncated）；lite = 抓取期间屏蔽图片字体和广告追踪 |
 | `crawl_pages` | startUrl, nextPageSelector, itemSelector, fields[], maxPages?, delay? | 自动翻页爬取 |
 
 ---

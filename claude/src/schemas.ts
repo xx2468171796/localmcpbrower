@@ -246,7 +246,11 @@ export const BatchFetchSchema = z.object({
   waitFor: z.string().optional().describe('每个页面等待出现的选择器'),
   extractSelector: z.string().optional().describe('要提取内容的选择器，不填则返回 title+url'),
   delay: z.number().int().min(0).max(5000).default(500).describe('每个标签页两次请求的间隔毫秒，防止被封'),
-  concurrency: z.number().int().min(1).max(5).default(1).describe('同时开几个标签页并发抓取（1–5，默认 1 逐个抓）。URL 分属不同站点时开到 3–5 能快几倍；同一站点保持 1–2，防封')
+  concurrency: z.number().int().min(1).max(5).default(1).describe('同时开几个标签页并发抓取（1–5，默认 1 逐个抓）。URL 分属不同站点时开到 3–5 能快几倍；同一站点保持 1–2，防封'),
+  dump: z.enum(['none', 'text', 'markdown', 'links']).default('none')
+    .describe('顺带取回每页的整页内容，放在结果的 body / links：text = 页面可见文字；markdown = 主正文转 Markdown（同 extract_article，取不到正文时退回可见文字）；links = 页面链接（最多 200 条）；none（默认）= 只要标题和 extractSelector 的内容'),
+  maxChars: z.number().int().min(200).max(20000).default(3000).describe('dump 为 text / markdown 时每页最多返回多少字符，超出截断并标 truncated'),
+  lite: z.boolean().default(false).describe('轻量模式：这次抓取用到的标签页屏蔽图片、媒体、字体和广告追踪，只为拿文字时快几倍；抓完自动撤掉，不影响 set_block_rules 设的规则'),
 });
 
 /** 分页爬取 */
