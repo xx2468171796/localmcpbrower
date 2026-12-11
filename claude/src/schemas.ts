@@ -277,7 +277,7 @@ export const SetBlockRulesSchema = z.object({
   blockImages: z.boolean().default(true).describe('屏蔽图片请求（加速加载）'),
   blockMedia: z.boolean().default(true).describe('屏蔽视频/音频请求'),
   blockFonts: z.boolean().default(false).describe('屏蔽字体请求'),
-  blockAds: z.boolean().default(true).describe('屏蔽广告域名'),
+  blockAds: z.boolean().default(true).describe('屏蔽广告与追踪请求（广告投放、流量统计、录屏分析的主流域名，按域名后缀匹配；验证码 / 人机验证 / 登录 SDK 不拦）'),
   customPatterns: z.array(z.string()).default([]).describe('自定义屏蔽 URL 模式')
 });
 

@@ -62,6 +62,10 @@ set_block_rules({ blockImages: true, blockMedia: true, blockFonts: true, blockAd
 
 规则是**会话级**的：只挂在本会话自己的标签页上（之后 new_tab / 弹窗开出来的新页自动继承），
 不会波及共用同一个服务的其他窗口，所以放心开，也不用替别人收拾。
+
+blockAds 拦的是广告投放、流量统计、录屏分析的主流域名（约 110 条，按域名后缀匹配，
+名单在 claude/src/tools/trackers.ts）。验证码、人机验证、登录 SDK 不在名单里；
+你主动 navigate 打开的网址也不会被拦，即使它在名单里。
 ```
 
 ### 规则 2：工具选择优先级
@@ -405,7 +409,7 @@ Linux 上缺字体也容易被拦：`mcp.mjs install`（root）/ 工位 `install
 ### 爬虫工具（7个）
 | 工具 | 参数 | 说明 |
 |------|------|------|
-| `set_block_rules` | blockImages?, blockMedia?, blockFonts?, blockAds? | 屏蔽请求加速（**会话级**：本会话所有标签页生效，含之后新开的；不影响别的会话）|
+| `set_block_rules` | blockImages?, blockMedia?, blockFonts?, blockAds? | 屏蔽请求加速（**会话级**：本会话所有标签页生效，含之后新开的；不影响别的会话）；blockAds = 广告与追踪域名名单，不拦验证码 / 登录 SDK |
 | `discover_urls` | url, maxUrls?, sameDomainOnly? | 站点 URL 发现（sitemap+robots+页面链接）|
 | `extract_links` | selector?, filter?, limit? | 提取链接 |
 | `extract_data` | itemSelector, fields[], limit? | 批量提取结构化数据 |

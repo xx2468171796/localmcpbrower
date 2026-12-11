@@ -724,7 +724,7 @@ function createMcpServer(sessionId: string = STDIO_SESSION_ID): McpServer {
     title: '爬虫加速屏蔽',
     // 语义已从 context 级收敛为**会话级**（挂本会话每张标签页，不再挂 BrowserContext），
     // description 必须同步说明作用域，否则 AI 会以为它能影响别的会话/整个浏览器。
-    description: '爬虫加速：屏蔽图片/广告/字体请求，爬取数据前第一步调用，速度提升 3-5 倍。标准爬虫流程的起点。作用于本会话（本会话当前及之后新开的标签页），不影响其他会话。',
+    description: '爬虫加速：屏蔽图片/媒体/字体请求和广告追踪（投放、统计、录屏类主流域名，不拦验证码与登录 SDK，不拦你主动打开的网址），爬取数据前第一步调用，速度提升 3-5 倍。标准爬虫流程的起点。作用于本会话（本会话当前及之后新开的标签页），不影响其他会话。',
     inputSchema: SetBlockRulesSchema,
     annotations: { title: '爬虫加速屏蔽', readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false } satisfies ToolAnnotations,
   }, wrap(async (args: unknown) => text(await tools.setBlockRules(args))));

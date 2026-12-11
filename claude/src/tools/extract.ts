@@ -5,7 +5,7 @@
 
 import * as fs from 'fs';
 import { createRequire } from 'node:module';
-import type { Page, Route } from 'patchright';
+import type { Page, Request, Route } from 'patchright';
 import { Readability } from '@mozilla/readability';
 import { Defuddle } from 'defuddle/node';
 import { JSDOM } from 'jsdom';
@@ -14,8 +14,9 @@ import { getBrowserManager } from '../browser.js';
 import { fail, failFrom, ToolError } from '../errors.js';
 import {
   ExtractLinksSchema, ExtractDataSchema, WaitAndExtractSchema, ExtractArticleSchema,
-  SetBlockRulesSchema, InterceptRequestsSchema,
+  SetBlockRulesSchema, InterceptRequestsSchema, type SetBlockRulesInput,
 } from '../schemas.js';
+import { isTrackerUrl } from './trackers.js';
 import type { ToolResult } from '../types.js';
 import { parseInput, settle, sig } from './common.js';
 import { patternToRegex } from './pure.js';
@@ -182,11 +183,35 @@ export async function extractArticle(input: unknown): Promise<ToolResult<Article
   }
 }
 
-/** 广告域名黑名单 */
-const AD_DOMAINS = ['doubleclick.net', 'googlesyndication.com', 'adservice.google', 'amazon-adsystem.com', 'facebook.com/tr', 'analytics.google', 'googletagmanager.com', 'hotjar.com', 'clarity.ms'];
-
 /** route 动作的 Promise 不能悬空:页面关了它们会失败,成了无主的 rejection */
 const quiet = (p: Promise<void>): void => { p.catch(() => { /* 页面 / 请求已结束 */ }); };
+
+export type BlockRules = Omit<SetBlockRulesInput, 'customPatterns'> & { customPatterns: readonly string[] };
+
+/** 主框架的跳转:名单再怎么命中也不拦,否则 AI 主动打开的网址变成一张错误页 */
+function isTopNavigation(req: Request): boolean {
+  if (!req.isNavigationRequest()) return false;
+  try { return req.frame().parentFrame() === null; } catch { return false; /* Service Worker 发的请求没有 frame */ }
+}
+
+/**
+ * 按规则拦请求的 route handler(set_block_rules 与 batch_fetch 轻量模式共用这一份)。
+ * 放行用 fallback 而不是 continue:请求还要流到 context 级的文档闸门(document-gate.ts),continue 会绕过它。
+ */
+export function blockHandler(rules: BlockRules): (route: Route) => void {
+  const { blockImages, blockMedia, blockFonts, blockAds, customPatterns } = rules;
+  return (route: Route): void => {
+    const req = route.request();
+    const url = req.url();
+    const t = req.resourceType();
+    const block = (blockImages && (t === 'image' || t === 'imageset'))
+      || (blockMedia && (t === 'media' || t === 'websocket'))
+      || (blockFonts && t === 'font')
+      || (blockAds && isTrackerUrl(url) && !isTopNavigation(req))
+      || customPatterns.some((p) => url.includes(p));
+    quiet(block ? route.abort() : route.fallback());
+  };
+}
 
 /**
  * 设置请求拦截规则(屏蔽图片/广告,加速爬取)。
@@ -206,20 +231,7 @@ export async function setBlockRules(input: unknown): Promise<ToolResult<{ active
       await getBrowserManager().setBlockRoute(null);
       return { success: true, data: { active: false, rules } };
     }
-    const handler = (route: Route): void => {
-      const req = route.request();
-      const url = req.url();
-      const t = req.resourceType();
-      const block = (blockImages && (t === 'image' || t === 'imageset'))
-        || (blockMedia && (t === 'media' || t === 'websocket'))
-        || (blockFonts && t === 'font')
-        || (blockAds && AD_DOMAINS.some((d) => url.includes(d)))
-        || customPatterns.some((p) => url.includes(p));
-      // fallback 而非 continue:让请求继续流到 context 级的 HTML 注入 handler。
-      // 用 continue() 会直接放行到网络,注入 handler 永远收不到文档请求(指纹伪装/console 劫持全失效)。
-      quiet(block ? route.abort() : route.fallback());
-    };
-    await getBrowserManager().setBlockRoute(handler);
+    await getBrowserManager().setBlockRoute(blockHandler(rules));
     return { success: true, data: { active: true, rules } };
   } catch (error) {
     return failFrom(error);
