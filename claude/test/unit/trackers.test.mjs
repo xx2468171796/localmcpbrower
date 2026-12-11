@@ -23,7 +23,19 @@ test('trackers: prefix and path rules', () => {
   assert.equal(isTrackerUrl('https://www.facebook.com/tr?id=1&ev=PageView'), true);
   assert.equal(isTrackerUrl('https://www.google.com/pagead/1p-conversion/1/'), true);
   assert.equal(isTrackerUrl('https://www.facebook.com/login'), false);
+  assert.equal(isTrackerUrl('https://www.facebook.com/translations/x'), false, '/tr is an exact segment');
+  assert.equal(isTrackerUrl('https://www.facebook.com/tr/'), true);
   assert.equal(isTrackerUrl('https://www.google.com/search?q=pagead'), false);
+});
+
+test('trackers: a vendor console is first-party on its own domain', () => {
+  // GA4 后台、Hotjar 控制台自己的脚本和接口不拦;别的网站发往这些域名的仍然拦
+  assert.equal(isTrackerUrl('https://analytics.google.com/analytics/app/x.js', 'https://analytics.google.com/analytics/web/'), false);
+  assert.equal(isTrackerUrl('https://insights.hotjar.com/api/v2/sites', 'https://insights.hotjar.com/sites/1'), false);
+  assert.equal(isTrackerUrl('https://static.hotjar.com/c/hotjar.js', 'https://shop.example.com/'), true);
+  assert.equal(isTrackerUrl('https://region1.analytics.google.com/g/collect', 'https://shop.example.com/'), true);
+  assert.equal(isTrackerUrl('https://www.facebook.com/tr?id=1', 'https://www.facebook.com/'), false);
+  assert.equal(isTrackerUrl('https://www.facebook.com/tr?id=1', 'about:blank'), true);
 });
 
 test('trackers: captcha, anti-bot and login SDKs are never blocked', () => {

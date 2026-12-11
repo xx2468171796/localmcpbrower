@@ -43,7 +43,7 @@ import { treesMemory } from './proc-tree.js';
 import { deskGate, deskRing } from './desk/runtime.js';
 import { READ_UA_DEFAULTS_SRC, bundledChromiumVersion, cachedUaDefaults, headfulMetadata, majorOf, platformUserAgent, saveUaDefaults, uaVersionToken, type UaDefaults, type UaMetadata } from './user-agent.js';
 import {
-  RSS_CHECK_INTERVAL_MS, RecycledSessions, idleLimitMinutes, maxOpenSpaces, needsSentinel, recycleLimits, recycleReason,
+  RSS_CHECK_INTERVAL_MS, RSS_RECYCLE_MIN_AGE_MS, RecycledSessions, idleLimitMinutes, maxOpenSpaces, needsSentinel, recycleLimits, recycleReason,
 } from './space-policy.js';
 import { FingerprintCore, toCoreProxy } from './fingerprint-core.js';
 
@@ -187,6 +187,13 @@ interface Space {
   launchedAt: number;
   /** 上次量进程树内存的时间(老化回收控制量的频率) */
   rssCheckedAt: number;
+  /** 工具已返回但还在后台跑的活(下载存盘)个数;>0 时老化回收不动 */
+  background: number;
+  /**
+   * 原地重启(换形态 / 换代理 / 老化回收)正在恢复标签页:新浏览器已经起来(context 有了),标签页还没开回来。
+   * 这期间外面的调用在 launchSpace 里等它,否则会拿到半恢复的标签页、和恢复中的 goto 抢导航。
+   */
+  restoring: Promise<unknown> | null;
   /**
    * 这个工作区的浏览器**现在**是不是有窗口的。
    * 以前有头 / 无头是整个服务进程一个开关(HEADLESS),桌面机只好跑两个服务、注册两个 MCP,
@@ -252,6 +259,8 @@ class BrowserManager {
    * inflight 里本来就算着调用方自己,靠它把自己那 1 次减掉。
    */
   private callSpace = new AsyncLocalStorage<Space>();
+  /** 正在为哪个工作区原地重启、恢复标签页(launchSpace 据此放行恢复流程自己,挡住外面的调用) */
+  private restoreScope = new AsyncLocalStorage<Space>();
   /** 标签页被系统清掉过(空闲回收 / 崩溃 / 管理员重启)的会话;下一次工具结果带 recycled: true */
   private recycled = new RecycledSessions();
   /** 「工作区 profile + 代理」→ 上次查出口时区失败的时刻(adoptProxyGeo 隔 GEO_RETRY_MS 再试) */
@@ -286,6 +295,8 @@ class BrowserManager {
       inflight: 0,
       launchedAt: 0,
       rssCheckedAt: 0,
+      background: 0,
+      restoring: null,
       headed: !this.config.headless,
       baseHeaded: !this.config.headless,
       uaOverride: null,
@@ -402,28 +413,48 @@ class BrowserManager {
    * 老化回收(space-policy.ts recycleReason):跑满时长或内存超限、安静了一会儿的无头浏览器原地重启,
    * cookie 和标签页带过去。和空闲回收一起由定时器每分钟调;返回重启了哪些工作区。
    */
-  public async recycleWorn(now = Date.now()): Promise<string[]> {
+  public async recycleWorn(): Promise<string[]> {
+    const L = BrowserManager.RECYCLE;
+    const live = (sp: Space): boolean => !!sp.context && !sp.launching && sp.inflight === 0;
+    // 每次都按「此刻」重算:量内存要等几百毫秒,期间可能来过调用、弹过窗口
+    const reasonOf = (sp: Space, rssBytes: number | null): string | null => {
+      const now = Date.now();
+      return recycleReason({ ageMs: now - sp.launchedAt, quietMs: now - sp.lastUsed, headed: sp.headed, background: sp.background, rssBytes }, L);
+    };
+    const spaces = [...this.spaces.values()].filter(live);
+    // 该量内存的工作区一次列完进程(Windows 上每列一次要起一个 PowerShell)
+    const now = Date.now();
+    const toMeasure = Number.isFinite(L.maxRssBytes)
+      ? spaces.filter((sp) => sp.chromiumPid && !reasonOf(sp, null) && now - sp.rssCheckedAt >= RSS_CHECK_INTERVAL_MS
+        && now - sp.lastUsed >= L.quietMs && now - sp.launchedAt >= RSS_RECYCLE_MIN_AGE_MS)
+      : [];
+    for (const sp of toMeasure) sp.rssCheckedAt = now;
+    const trees = await treesMemory(toMeasure.map((sp) => sp.chromiumPid as number));
     const done: string[] = [];
-    for (const sp of [...this.spaces.values()]) {
-      if (!sp.context || sp.launching || sp.inflight > 0 || sp.headed) continue;
-      const base = { ageMs: now - sp.launchedAt, quietMs: now - sp.lastUsed, headed: sp.headed };
-      let reason = recycleReason({ ...base, rssBytes: null }, BrowserManager.RECYCLE);
-      if (!reason && sp.chromiumPid && Number.isFinite(BrowserManager.RECYCLE.maxRssBytes)
-        && base.quietMs >= BrowserManager.RECYCLE.quietMs && now - sp.rssCheckedAt >= RSS_CHECK_INTERVAL_MS) {
-        sp.rssCheckedAt = now;
-        const tree = (await treesMemory([sp.chromiumPid])).get(sp.chromiumPid) ?? null;
-        reason = recycleReason({ ...base, rssBytes: tree?.rss ?? null }, BrowserManager.RECYCLE);
-      }
-      // 量内存是异步的,这期间可能来了新调用:再确认一次还安静
-      if (!reason || !sp.context || sp.launching || sp.inflight > 0) continue;
+    for (const sp of spaces) {
+      const rss = sp.chromiumPid ? trees.get(sp.chromiumPid)?.rss ?? null : null;
+      const reason = live(sp) ? reasonOf(sp, rss) : null;
+      if (!reason) continue;
+      // 恢复标签页在 restoreScope 里跑,不碰 lastUsed:定期重启不算「有人用过」,空闲回收照常按原来的时间算
       try {
-        await this.restartInPlace(sp, sp.headed, '定期重启浏览器', `${reason},原地重启释放内存`);
+        await this.restartInPlace(sp, sp.headed, '定期重启浏览器', `${reason},原地重启释放内存`, true);
         done.push(sp.name);
       } catch (e) {
         console.error(`[BrowserManager] space '${sp.name}' 定期重启失败:${e instanceof Error ? e.message : String(e)}`);
       }
     }
     return done;
+  }
+
+  /**
+   * 工具已经返回、但浏览器里还有活在跑(下载在后台存盘):期间老化回收不动这个工作区。
+   * 返回释放函数,活干完调一次(多调无害)。
+   */
+  public holdBackground(): () => void {
+    const sp = this.spaceFor(currentSessionId());
+    sp.background++;
+    let released = false;
+    return () => { if (!released) { released = true; sp.background--; } };
   }
 
   private reaper: NodeJS.Timeout | null = null;
@@ -599,8 +630,16 @@ class BrowserManager {
    * 因 profile 目录被锁而失败,所以用 in-flight promise 把并发请求合并成一次启动。
    */
   private async launchSpace(sp: Space): Promise<BrowserContext> {
-    sp.lastUsed = Date.now();
-    if (sp.context) return sp.context;
+    const restoringItself = this.restoreScope.getStore() === sp;
+    if (!restoringItself) sp.lastUsed = Date.now();
+    if (sp.context) {
+      // 原地重启还在恢复标签页:等它恢复完(恢复流程自己开页时直接放行)
+      if (sp.restoring && !restoringItself) {
+        await sp.restoring.catch(() => { /* 恢复失败由重启方报;这里按现状继续 */ });
+        return this.launchSpace(sp);
+      }
+      return sp.context;
+    }
     if (!sp.launching) {
       sp.launching = this.makeRoomFor(sp).then(() => this.doLaunchSpace(sp)).finally(() => { sp.launching = null; });
     }
@@ -1009,7 +1048,7 @@ class BrowserManager {
    * 关掉正开着的浏览器、按目标形态和当前身份(identity.json)原地重开:换形态、换代理都走这里。
    * 会话 cookie 和各会话的标签页带过去(doSwitchMode)。action 给报错用,why 给日志用。
    */
-  private restartInPlace(sp: Space, headed: boolean, action: string, why: string): Promise<ModeSwitchResult> {
+  private restartInPlace(sp: Space, headed: boolean, action: string, why: string, markSessions = false): Promise<ModeSwitchResult> {
     // 别的调用正在用这个浏览器(另一个窗口在跑 navigate / 批量抓取…):关掉它等于把别人的活掐断。
     // 宁可明确拒绝,让 AI 等那边跑完再来。inflight 里含调用方自己这一次,先减掉。
     const self = this.callSpace.getStore() === sp ? 1 : 0;
@@ -1021,7 +1060,11 @@ class BrowserManager {
     }
     // 整个重开过程挂在 launching 上:这期间进来的 getPage / launchSpace 都等它,
     // 不会有人趁浏览器关着另起一个,也不会被空闲回收、makeRoomFor 挑中
-    const run = this.doSwitchMode(sp, headed, why);
+    // 恢复流程整个跑在 restoreScope 里;sp.restoring 让外面的调用等到标签页全部开回来
+    const run = this.restoreScope.run(sp, () => this.doSwitchMode(sp, headed, why, markSessions));
+    const restoring = run.finally(() => { if (sp.restoring === restoring) sp.restoring = null; });
+    restoring.catch(() => { /* 错误由 run 交给调用方 */ });
+    sp.restoring = restoring;
     const launching = run.then(() => {
       if (!sp.context) throw new Error(`space '${sp.name}' 换形态后浏览器没起来`);
       return sp.context;
@@ -1031,7 +1074,11 @@ class BrowserManager {
     return run;
   }
 
-  private async doSwitchMode(sp: Space, headed: boolean, why: string): Promise<ModeSwitchResult> {
+  /**
+   * markSessions:不是这些会话自己要求的重启(老化回收),给有标签页的会话打「被清掉过」标记,
+   * 下一次结果带 recycled: true —— 页面重载了,sessionStorage、没提交的输入、intercept_requests / set_viewport 这类按页设置都没了。
+   */
+  private async doSwitchMode(sp: Space, headed: boolean, why: string, markSessions = false): Promise<ModeSwitchResult> {
     const old = sp.context!;
     // 1. 记下每个会话的标签页和焦点
     const memos: TabMemo[] = [];
@@ -1040,6 +1087,8 @@ class BrowserManager {
       const urls = st.pages.filter((p) => !p.isClosed()).map((p) => p.url());
       if (urls.length) memos.push({ sessionId, urls, activeIndex: st.activeIndex });
     }
+    // 先打标记:重开失败时这些会话的页也已经没了,同样要让它们知道
+    if (markSessions) for (const m of memos) this.recycled.mark(m.sessionId);
     // 2. 会话 cookie 不落盘,关浏览器就没了 —— 先取出来(持久 cookie 也一并取,补回去无害)
     let cookies: Cookie[] = [];
     try { cookies = await old.cookies(); } catch { /* 取不到就只靠 profile */ }

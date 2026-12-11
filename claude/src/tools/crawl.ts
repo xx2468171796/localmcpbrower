@@ -35,28 +35,42 @@ const LINKS_JS = `(function() {
   return out;
 })()`;
 
+/**
+ * 每一步的时限:平时用各自的上限,但不超过整批剩下的时间(最少给 1 秒)。
+ * 以前只在领下一个网址前查期限,一个网址的几步加起来能跑 40 多秒,超过批量预算留给调用期限的 15 秒余量,
+ * 整个调用超时、已抓到的结果全丢。
+ */
+type Cap = (ms: number) => number;
+
 /** dump 选项要的整页内容(参考 Obscura fetch --dump text / markdown / links) */
-async function dumpOf(page: Page, dump: FetchOpts['dump'], maxChars: number): Promise<Pick<FetchResult, 'body' | 'links' | 'truncated'>> {
+async function dumpOf(page: Page, dump: FetchOpts['dump'], maxChars: number, cap: Cap): Promise<Pick<FetchResult, 'body' | 'links' | 'truncated'>> {
   if (dump === 'none') return {};
-  if (dump === 'links') return { links: await evalStable<Link[]>(page, LINKS_JS).catch(() => []) };
-  const md = dump === 'markdown' ? (await articleOfPage(page).catch(() => null))?.markdown : undefined;
-  const full = (md || await evalStable<string>(page, TEXT_JS).catch(() => '')).trim();
+  const opts = { signal: currentSignal() };
+  if (dump === 'links') return { links: await withTimeout(evalStable<Link[]>(page, LINKS_JS), cap(15_000), '取链接', opts).catch(() => []) };
+  // 批量里不走 Node 端整页解析(同步 jsdom 会卡住整个服务);页内取不到正文就退回可见文字
+  const md = dump === 'markdown'
+    ? (await withTimeout(articleOfPage(page, { nodeFallback: false }), cap(20_000), '取正文', opts).catch(() => null))?.markdown
+    : undefined;
+  const full = (md || await withTimeout(evalStable<string>(page, TEXT_JS), cap(15_000), '取文字', opts).catch(() => '')).trim();
   return full.length > maxChars ? { body: full.slice(0, maxChars), truncated: true } : { body: full };
 }
 
-async function fetchOne(page: Page, url: string, o: FetchOpts): Promise<FetchResult> {
+async function fetchOne(page: Page, url: string, o: FetchOpts, cap: Cap): Promise<FetchResult> {
   try {
-    const resp = await page.goto(url, { ...sig(), waitUntil: 'domcontentloaded', timeout: 15000 });
-    if (o.waitFor) await page.waitForSelector(o.waitFor, { timeout: 8000, state: 'visible', ...sig() }).catch(() => { /* 等不到也照样取 */ });
-    const title = await withTimeout(page.title(), 5000, '读标题').catch(() => '');
+    const resp = await page.goto(url, { ...sig(), waitUntil: 'domcontentloaded', timeout: cap(15_000) });
+    if (o.waitFor) await page.waitForSelector(o.waitFor, { timeout: cap(8000), state: 'visible', ...sig() }).catch(() => { /* 等不到也照样取 */ });
+    const title = await withTimeout(page.title(), cap(5000), '读标题').catch(() => '');
     let content: string | undefined;
     if (o.extractSelector) {
-      content = await evalStable<string>(page, `(function() {
+      content = await withTimeout(evalStable<string>(page, `(function() {
         var el = document.querySelector(${JSON.stringify(o.extractSelector)});
         return el ? (el.textContent || '').trim() : '';
-      })()`).catch(() => undefined);
+      })()`), cap(15_000), '提取', { signal: currentSignal() }).catch((e: unknown) => {
+        if (e instanceof ToolError && e.code === 'CANCELLED') throw e;
+        return undefined;
+      });
     }
-    const dumped = await dumpOf(page, o.dump, o.maxChars);
+    const dumped = await dumpOf(page, o.dump, o.maxChars, cap);
     return { url, title, content, success: true, ...(resp ? { status: resp.status() } : {}), ...dumped };
   } catch (err) {
     if (err instanceof ToolError && err.code === 'CANCELLED') throw err;
@@ -78,6 +92,7 @@ export async function batchFetch(input: unknown): Promise<ToolResult<{ results: 
     const liteRoute = lite ? blockHandler(LITE_RULES) : null;
     const withLite = async (p: Page): Promise<Page> => { if (liteRoute) await p.route('**/*', liteRoute); return p; };
     const deadline = Date.now() + longTaskBudgetMs();
+    const cap: Cap = (ms) => Math.max(1000, Math.min(ms, deadline - Date.now()));
     // 工作池:每个标签页轮流领下一个 URL;结果按原顺序放回。concurrency=1 时就是逐个抓
     const results: Array<FetchResult | undefined> = new Array(urls.length);
     let next = 0;
@@ -90,7 +105,7 @@ export async function batchFetch(input: unknown): Promise<ToolResult<{ results: 
         const i = next++;
         const url = urls[i];
         if (url === undefined) return;
-        results[i] = await fetchOne(page, url, opts);
+        results[i] = await fetchOne(page, url, opts, cap);
         reportProgress(++done, urls.length, `已抓 ${done}/${urls.length}: ${url}`);
         if (delay > 0 && next < urls.length) await sleep(delay, currentSignal());
       }

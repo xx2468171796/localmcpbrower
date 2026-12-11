@@ -171,9 +171,13 @@ async function describePopup(popup: Page): Promise<{ index: number; url: string 
 async function saveDownload(d: Download): Promise<ActionEffects['download']> {
   const name = d.suggestedFilename().replace(/[\\/:*?"<>|\x00-\x1f]/g, '_') || 'download';
   const target = path.join(DOWNLOAD_DIR, `${Date.now()}-${name}`);
+  // 存盘期间老化回收不许重启这个浏览器(重启会把没存完的下载掐掉);存完 / 失败都释放
+  const release = getBrowserManager().holdBackground();
+  const saving = d.saveAs(target).finally(release);
+  saving.catch(() => { /* 超时之后才失败:结果早已报「下载中」,这里只防无主 rejection */ });
   try {
     // 大文件不等它下完拖住工具:30 秒没存好就报「下载中」,saveAs 在后台继续
-    await withTimeout(d.saveAs(target), 30_000, '保存下载文件');
+    await withTimeout(saving, 30_000, '保存下载文件');
     return { path: target, suggestedFilename: d.suggestedFilename() };
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);

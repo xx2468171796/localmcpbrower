@@ -32,7 +32,20 @@ try {
   assert.ok(m && m.rssBytes > 0 && m.processes > 1, `process-tree memory measured: ${JSON.stringify(m)}`);
   assert.deepEqual(await manager.recycleWorn(), [], 'young browser is left alone');
   await new Promise((r) => setTimeout(r, 2000));
-  assert.deepEqual(await manager.recycleWorn(), ['default'], 'old browser is restarted');
+  const recycling = manager.recycleWorn();
+  // 新浏览器起来了、标签页还在恢复时来一个调用:必须等恢复完,拿到的是恢复后的当前标签页(第二张)
+  let sawDown = false;
+  for (let i = 0; i < 2000; i++) {
+    const alive = manager.isAlive();
+    if (!alive) sawDown = true;
+    if (sawDown && alive) break;
+    await new Promise((r) => setTimeout(r, 2));
+  }
+  assert.ok(sawDown, 'restart observed');
+  const mid = await manager.getPage();
+  assert.equal(mid.url(), `${base}/second`, 'a call during restore waits and gets the restored active tab');
+  assert.deepEqual(await recycling, ['default'], 'old browser is restarted');
+  assert.equal(manager.consumeRecycled('__stdio__'), true, 'session told its pages were rebuilt');
   const after = await manager.getContext();
   assert.notEqual(after, before, 'a new browser context');
   const urls = (await manager.getSessionPages()).map((p) => p.url());

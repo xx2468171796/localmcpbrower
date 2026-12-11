@@ -179,11 +179,15 @@ export async function extractArticle(input: unknown): Promise<ToolResult<Article
   }
 }
 
-/** 当前页的主正文(extract_article 与 batch_fetch dump=markdown 共用):先页内 defuddle,不行再整页 HTML 走 Node 端 */
-export async function articleOfPage(page: Page): Promise<Article | null> {
+/**
+ * 当前页的主正文(extract_article 与 batch_fetch dump=markdown 共用):先页内 defuddle,不行再整页 HTML 走 Node 端。
+ * nodeFallback=false:不走 Node 端(jsdom 解析整页是同步的,批量并发时会卡住整个服务的所有连接)。
+ */
+export async function articleOfPage(page: Page, opts: { nodeFallback?: boolean } = {}): Promise<Article | null> {
   const inPage = await retryOnNavigation(() => withTimeout(defuddleInPage(page), 20_000, '页内正文提取'), () => settle(page))
     .catch(() => null);
   if (inPage?.content && inPage.wordCount > 0) return articleOf(inPage);
+  if (opts.nodeFallback === false) return null;
   const html = await withTimeout(page.content(), 15_000, '读取页面 HTML');
   return articleFromHtml(html, page.url());
 }
@@ -199,6 +203,11 @@ function isTopNavigation(req: Request): boolean {
   try { return req.frame().parentFrame() === null; } catch { return false; /* Service Worker 发的请求没有 frame */ }
 }
 
+/** 发出请求的标签页现在的网址(判第一方用);Service Worker 的请求没有 frame,返回 undefined */
+function pageUrlOf(req: Request): string | undefined {
+  try { return req.frame().page().url(); } catch { return undefined; }
+}
+
 /**
  * 按规则拦请求的 route handler(set_block_rules 与 batch_fetch 轻量模式共用这一份)。
  * 放行用 fallback 而不是 continue:请求还要流到 context 级的文档闸门(document-gate.ts),continue 会绕过它。
@@ -212,7 +221,7 @@ export function blockHandler(rules: BlockRules): (route: Route) => void {
     const block = (blockImages && (t === 'image' || t === 'imageset'))
       || (blockMedia && (t === 'media' || t === 'websocket'))
       || (blockFonts && t === 'font')
-      || (blockAds && isTrackerUrl(url) && !isTopNavigation(req))
+      || (blockAds && isTrackerUrl(url, pageUrlOf(req)) && !isTopNavigation(req))
       || customPatterns.some((p) => url.includes(p));
     quiet(block ? route.abort() : route.fallback());
   };

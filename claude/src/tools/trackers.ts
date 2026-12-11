@@ -42,36 +42,50 @@ const TRACKER_HOSTS: readonly string[] = [
 /** 主机名以这些开头就算(Google 的各国广告服务 adservice.google.com / .com.hk / .co.jp …) */
 const TRACKER_HOST_PREFIXES: readonly string[] = ['adservice.google.'];
 
-/** 主机 + 路径前缀:域名本身是正常站点,只有这条路径是像素 */
-const TRACKER_PATHS: ReadonlyArray<readonly [host: string, pathPrefix: string]> = [
+/** 主机 + 路径:域名本身是正常站点,只有这条路径是像素。以 / 结尾的按前缀,否则整段相等或其下级(/tr 不含 /translations) */
+const TRACKER_PATHS: ReadonlyArray<readonly [host: string, path: string]> = [
   ['facebook.com', '/tr'],
   ['google.com', '/pagead/'],
 ];
 
 const HOSTS = new Set(TRACKER_HOSTS);
 
-/** 主机名本身或它的某一级上级域名在名单里 */
-function hostListed(host: string): boolean {
+/** 主机名本身或它的某一级上级域名在名单里:返回命中的那条,没有返回 null */
+function listedDomain(host: string): string | null {
   let h = host;
   for (;;) {
-    if (HOSTS.has(h)) return true;
+    if (HOSTS.has(h)) return h;
     const dot = h.indexOf('.');
-    if (dot < 0) return false;
+    if (dot < 0) return null;
     h = h.slice(dot + 1);
   }
 }
 
 const hostUnder = (host: string, domain: string): boolean => host === domain || host.endsWith(`.${domain}`);
+const pathMatches = (path: string, rule: string): boolean =>
+  rule.endsWith('/') ? path.startsWith(rule) : path === rule || path.startsWith(`${rule}/`);
 
-/** 这个网址是不是广告 / 追踪请求。解析不了或不是 http(s) 一律不算 */
-export function isTrackerUrl(url: string): boolean {
+function hostOf(url: string): { host: string; path: string } | null {
   let u: URL;
-  try { u = new URL(url); } catch { return false; }
-  if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
-  const host = u.hostname.toLowerCase().replace(/\.$/, '');
-  if (hostListed(host)) return true;
-  if (TRACKER_HOST_PREFIXES.some((p) => host.startsWith(p))) return true;
-  return TRACKER_PATHS.some(([d, p]) => hostUnder(host, d) && u.pathname.startsWith(p));
+  try { u = new URL(url); } catch { return null; }
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
+  return { host: u.hostname.toLowerCase().replace(/\.$/, ''), path: u.pathname };
+}
+
+/**
+ * 这个请求是不是广告 / 追踪。解析不了或不是 http(s) 一律不算。
+ * pageUrl = 发出请求的页面(主框架)网址:页面本身就在命中的那个域名下 = 厂商自己的站(GA4 后台、Hotjar 控制台),
+ * 是第一方请求,不拦 —— 否则一开 blockAds,这些后台的脚本、接口全被掐掉。
+ */
+export function isTrackerUrl(url: string, pageUrl?: string): boolean {
+  const req = hostOf(url);
+  if (!req) return false;
+  const page = pageUrl ? hostOf(pageUrl) : null;
+  const firstParty = (domain: string): boolean => !!page && hostUnder(page.host, domain);
+  const listed = listedDomain(req.host);
+  if (listed) return !firstParty(listed);
+  if (TRACKER_HOST_PREFIXES.some((p) => req.host.startsWith(p))) return true;
+  return TRACKER_PATHS.some(([d, p]) => hostUnder(req.host, d) && pathMatches(req.path, p) && !firstParty(d));
 }
 
 /** 名单规模(工具说明 / 文档里报数用) */

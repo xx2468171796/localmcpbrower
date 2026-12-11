@@ -50,16 +50,27 @@ export function recycleLimits(env: Record<string, string | undefined>): RecycleL
 export const RSS_CHECK_INTERVAL_MS = 5 * 60_000;
 
 /**
- * 该不该现在原地重启,该的话给出原因(日志用)。
- * 有窗口的一律不动:人可能正在里面操作,而人的操作不算在途调用。rssBytes 为 null = 这轮没量 / 量不出来。
+ * 按内存重启前浏览器至少要跑这么久:标签页多的工作区重开后内存可能马上又超,
+ * 没有这道下限就会每 5 分钟把所有标签页重载一遍(流量、风控都受不了)。
  */
-export function recycleReason(s: { ageMs: number; quietMs: number; headed: boolean; rssBytes: number | null }, limits: RecycleLimits): string | null {
-  if (s.headed || s.quietMs < limits.quietMs) return null;
+export const RSS_RECYCLE_MIN_AGE_MS = 3_600_000;
+
+/**
+ * 该不该现在原地重启,该的话给出原因(日志用)。
+ * 有窗口的一律不动:人可能正在里面操作,而人的操作不算在途调用。
+ * background > 0 = 还有后台活没干完(下载还在存盘),不动。rssBytes 为 null = 这轮没量 / 量不出来。
+ */
+export function recycleReason(
+  s: { ageMs: number; quietMs: number; headed: boolean; background: number; rssBytes: number | null }, limits: RecycleLimits,
+): string | null {
+  if (s.headed || s.background > 0 || s.quietMs < limits.quietMs) return null;
   if (s.ageMs >= limits.maxAgeMs) {
     const h = s.ageMs / 3_600_000;
     return `已连续运行 ${h >= 1 ? `${Math.round(h)} 小时` : `${Math.round(s.ageMs / 60_000)} 分钟`}`;
   }
-  if (s.rssBytes !== null && s.rssBytes >= limits.maxRssBytes) return `内存占用 ${Math.round(s.rssBytes / 1024 / 1024)} MB`;
+  if (s.rssBytes !== null && s.rssBytes >= limits.maxRssBytes && s.ageMs >= RSS_RECYCLE_MIN_AGE_MS) {
+    return `内存占用 ${Math.round(s.rssBytes / 1024 / 1024)} MB`;
+  }
   return null;
 }
 

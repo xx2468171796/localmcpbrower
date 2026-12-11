@@ -103,14 +103,18 @@ test('recycleLimits: defaults, 0 = off, junk quiet = default', () => {
 });
 
 test('recycleReason: only quiet headless browsers that are old or too big', () => {
-  const L = { maxAgeMs: 10_000, maxRssBytes: 1000, quietMs: 100 };
-  const ok = { ageMs: 0, quietMs: 500, headed: false, rssBytes: null };
+  const L = { maxAgeMs: 100 * 3_600_000, maxRssBytes: 1000, quietMs: 100 };
+  const ok = { ageMs: 0, quietMs: 500, headed: false, background: 0, rssBytes: null };
+  const hour = 3_600_000;
   assert.equal(recycleReason(ok, L), null);
-  assert.match(recycleReason({ ...ok, ageMs: 10_000 }, L), /连续运行/);
-  assert.match(recycleReason({ ...ok, rssBytes: 1000 }, L), /内存占用/);
-  assert.equal(recycleReason({ ...ok, ageMs: 10_000, quietMs: 50 }, L), null, 'not quiet long enough');
-  assert.equal(recycleReason({ ...ok, ageMs: 10_000, headed: true }, L), null, 'a human may be using the window');
-  assert.equal(recycleReason({ ...ok, rssBytes: 999 }, L), null);
+  assert.match(recycleReason({ ...ok, ageMs: 100 * hour }, L), /连续运行 100 小时/);
+  assert.match(recycleReason({ ...ok, ageMs: hour, rssBytes: 1000 }, L), /内存占用/);
+  assert.equal(recycleReason({ ...ok, ageMs: hour - 1, rssBytes: 5000 }, L), null, 'fresh browser over the memory limit: no restart loop');
+  assert.equal(recycleReason({ ...ok, ageMs: 100 * hour, quietMs: 50 }, L), null, 'not quiet long enough');
+  assert.equal(recycleReason({ ...ok, ageMs: 100 * hour, headed: true }, L), null, 'a human may be using the window');
+  assert.equal(recycleReason({ ...ok, ageMs: 100 * hour, background: 1 }, L), null, 'a download is still saving');
+  assert.equal(recycleReason({ ...ok, ageMs: hour, rssBytes: 999 }, L), null);
+  assert.match(recycleReason({ ...ok, ageMs: 0.5 * hour }, { ...L, maxAgeMs: 0.5 * hour }), /30 分钟/);
 });
 
 test('proc-tree: ps parsing and whole-tree memory', () => {

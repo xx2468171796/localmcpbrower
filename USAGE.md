@@ -65,7 +65,7 @@ set_block_rules({ blockImages: true, blockMedia: true, blockFonts: true, blockAd
 
 blockAds 拦的是广告投放、流量统计、录屏分析的主流域名（约 110 条，按域名后缀匹配，
 名单在 claude/src/tools/trackers.ts）。验证码、人机验证、登录 SDK 不在名单里；
-你主动 navigate 打开的网址也不会被拦，即使它在名单里。
+你主动 navigate 打开的网址也不会被拦，即使它在名单里；在厂商自己的网站上（如 GA4 后台、Hotjar 控制台）它自家的请求算第一方，也不拦。
 ```
 
 ### 规则 2：工具选择优先级
@@ -216,7 +216,7 @@ run_flow({ steps })            # 以后直接回放，不用 AI 一步步想
   DOMAIN_BLOCKED         网站不在本工位白名单：别绕，告诉用户
   ELEMENT_NOT_FOUND      找不到元素：重新 snapshot 拿 ref
   TIMEOUT / NAVIGATION_FAILED / SCRIPT_ERROR / PATH_DENIED / SECRET_* / CDP_ERROR / UNSUPPORTED / INVALID_ARGS
-结果里出现 recycled: true = 这次之前标签页被空闲回收 / 重启清掉过，页面已重建——之前的页面状态没了，重新导航。
+结果里出现 recycled: true = 这次之前标签页被空闲回收 / 重启 / 定期重启清掉过，页面已重建——之前的页面状态（没提交的输入、intercept_requests、set_viewport 等按页设置）没了，重新导航、重新设置。
 ```
 
 ### 规则 9：并行/隔离任务用 Task Spaces
@@ -441,7 +441,7 @@ Linux 上缺字体也容易被拦：`mcp.mjs install`（root）/ 工位 `install
 | `BROWSER_PROXY` | 默认工作区的代理(`http://` / `https://` / `socks5://`;socks5 不能带账号密码)。运维配置,始终以它为准;格式不对默认工作区拒绝启动。浏览器子进程和工位其它服务都拿不到这个变量 |
 | `BROWSER_PROXY_ALLOW` | AI 经 `space_new` 能挂的代理主机白名单(`host` 或 `host:port`,逗号分隔);本机 / 局域网地址不用列。不在名单里的公网代理一律拒绝 |
 | `IDLE_CLOSE_MIN` 等 | 空闲回收，0 = 永不回收（长流程建议 0） |
-| `BROWSER_MAX_AGE_HOURS` / `BROWSER_MAX_RSS_MB` / `BROWSER_RECYCLE_QUIET_SEC` | 老化回收：无头浏览器连续运行满 12 小时、或进程树常驻内存超过 4096 MB（每 5 分钟量一次），并且最后一次调用结束后已经安静 180 秒，就原地重启一次释放内存。会话 cookie 和各会话的标签页网址会带过去，页面里没提交的输入会丢。有窗口的浏览器不动。前两项设 0 = 不按这项回收 |
+| `BROWSER_MAX_AGE_HOURS` / `BROWSER_MAX_RSS_MB` / `BROWSER_RECYCLE_QUIET_SEC` | 老化回收：无头浏览器连续运行满 12 小时、或进程树常驻内存超过 4096 MB（每 5 分钟量一次），并且最后一次调用结束后已经安静 180 秒，就原地重启一次释放内存（按内存重启要求已经跑满 1 小时，防止标签页多时反复重启）。会话 cookie 和各会话的标签页网址会带过去；页面里没提交的输入、按页的设置会丢，受影响的会话下一次结果带 recycled: true。重启恢复期间进来的调用会等恢复完。有窗口的、还有下载在存盘的浏览器不动。前两项设 0 = 不按这项回收 |
 | `DEVTOOLS_PORT` | 浏览器远程调试端口（多工位同机时**别开**：回环端口无鉴权，邻居能接管；真要开按工位分配，别撞） |
 | `BAOLEI_MCP_URL` + `BAOLEI_MCP_TOKEN` | fill_secret 用的堡垒机地址和密钥（不设则按 ~/.claude.json、~/.codex/config.toml 找本机的） |
 | `UPLOAD_ALLOW_DIRS` / `OUTPUT_ALLOW_DIRS` / `STRICT_PATHS=1` | 上传 / 导出允许的额外目录；严格路径 |
